@@ -218,70 +218,39 @@ const CGFloat kMaxWeight = 1;
     return YES;
 }
 
-/**
- Maps scores from [weakestScore, strongestScore] to [kMinWeight, kMaxWeight].
- Agnostic about Black vs White scores; Black's strongest score is more negative, whereas White's strongest score is more positive, etc.
- */
-- (CGFloat)weightFromScore:(const CGFloat)score weakestScore:(const CGFloat)weakestScore strongestScore:(const CGFloat)strongestScore {
-    if(strongestScore == weakestScore) {
-        return kMaxWeight;
-    }
-    
-    const CGFloat scoreProportion = (score - weakestScore) / (strongestScore - weakestScore); // maps [weakestScore, strongestScore] -> [0, 1]
-    const CGFloat weight = (kMaxWeight - kMinWeight) * scoreProportion + kMinWeight; // [0, 1] -> [minWeight, maxWeight]
-    
-    return weight;
-}
-
-- (NSArray<SFMUCILine *> *)sortedLinesByScore:(NSDictionary<NSNumber *, SFMUCILine *> *const)linesDict {
-    if(linesDict.count <= 1) {
-        return linesDict.allValues;
-    }
-    
-    const CGFloat maybeStrongestScore = linesDict[@(1)].score;
-    const CGFloat maybeWeakestScore = linesDict[@(linesDict.count)].score;
-    
-    NSComparisonResult strongestScoreComparisonResult;
-    NSComparisonResult notStrongestScoreComparisonResult;
-    
-    // White's favor
-    if(maybeStrongestScore > maybeWeakestScore) {
-        strongestScoreComparisonResult = NSOrderedAscending;
-        notStrongestScoreComparisonResult = NSOrderedDescending;
-    } else { // Black's favor
-        strongestScoreComparisonResult = NSOrderedDescending;
-        notStrongestScoreComparisonResult = NSOrderedAscending;
-    }
-    
-    return [linesDict.allValues sortedArrayWithOptions:NSSortStable usingComparator:^NSComparisonResult(SFMUCILine *_Nonnull obj1, SFMUCILine *_Nonnull obj2) {
-        return obj1.score == obj2.score ? NSOrderedSame :
-        obj1.score > obj2.score ? strongestScoreComparisonResult : notStrongestScoreComparisonResult;
-    }];
-}
-
-- (void)updateArrowsFromLines:(NSDictionary<NSNumber *, SFMUCILine *> *const)linesDict {
-    if(![SFMUserDefaults arrowsEnabled]) {
-        return;
-    }
-    
-    NSArray<SFMUCILine *> *const sortedLines = [self sortedLinesByScore:linesDict];
-    const CGFloat strongestScore = sortedLines.firstObject.score;
-    const CGFloat weakestScore = sortedLines.lastObject.score;
-    NSMutableArray<SFMArrowMove *> *const arrowMoves = [NSMutableArray new];
-    
-    for (SFMUCILine *const line in sortedLines) {
-        if(line.moves.count) {
-            const CGFloat weight = [self weightFromScore:line.score
-                                            weakestScore:weakestScore
-                                          strongestScore:strongestScore];
-            SFMArrowMove *const arrowMove = [[SFMArrowMove alloc]
-                                             initWithMove:[line.moves firstObject]
-                                             weight:weight];
-            [arrowMoves addObject: arrowMove];
+- (NSArray<SFMArrowMove *> *)arrowsForRankedLines:(NSArray<SFMUCILine *> *)lines {
+    // Mate distances and centipawns have different units. Scores from successive
+    // depths can also arrive out of order while Stockfish updates one PV at a time.
+    BOOL useRank = NO;
+    NSInteger previousScore = lines.firstObject.score;
+    for (SFMUCILine *line in lines) {
+        if (line.scoreIsMateDistance || line.score > previousScore) {
+            useRank = YES;
+            break;
         }
+        previousScore = line.score;
     }
-    
-    self.boardView.arrows = arrowMoves;
+
+    CGFloat best = lines.firstObject.score;
+    CGFloat worst = lines.lastObject.score;
+    NSMutableArray<SFMArrowMove *> *arrows = [NSMutableArray array];
+    for (NSUInteger i = 0; i < lines.count; i++) {
+        SFMUCILine *line = lines[i];
+        SFMMove *move = line.moves.firstObject;
+        if (!move) {
+            continue;
+        }
+
+        CGFloat fraction = 0;
+        if (useRank && lines.count > 1) {
+            fraction = (CGFloat)i / (lines.count - 1);
+        } else if (best != worst) {
+            fraction = (best - line.score) / (best - worst);
+        }
+        CGFloat weight = kMaxWeight - (kMaxWeight - kMinWeight) * fraction;
+        [arrows addObject:[[SFMArrowMove alloc] initWithMove:move weight:weight]];
+    }
+    return arrows;
 }
 
 #pragma mark - Init
@@ -477,17 +446,14 @@ const CGFloat kMaxWeight = 1;
         [self uciEngine:engine didGetNewCurrentMove:nil number:0 depth:pv.depth];
     }
     
-    [self updateArrowsFromLines:lines];
-    
+    NSArray *keys = [lines.allKeys sortedArrayUsingSelector:@selector(compare:)];
+    NSArray<SFMUCILine *> *rankedLines = [lines objectsForKeys:keys notFoundMarker:NSNull.null];
+    if ([SFMUserDefaults arrowsEnabled]) {
+        self.boardView.arrows = [self arrowsForRankedLines:rankedLines];
+    }
+
     NSMutableAttributedString *combined = [[NSMutableAttributedString alloc] init];
-    
-    NSArray *keys = [[lines allKeys] sortedArrayUsingComparator:^NSComparisonResult(NSNumber *obj1, NSNumber *obj2) {
-        return obj1.integerValue > obj2.integerValue;
-    }];
-    
-    for (NSNumber *pvNum in keys) {
-        SFMUCILine *line = lines[pvNum];
-        
+    for (SFMUCILine *line in rankedLines) {
         // First line
         NSAttributedString *boldPv  = [[NSAttributedString alloc] initWithString:[engine.gameToAnalyze.position sanForMovesArray:line.moves html:NO breakLines:NO num:(int) engine.gameToAnalyze.currentNode.ply / 2 + 1] attributes:@{NSFontAttributeName: [NSFont boldSystemFontOfSize:[NSFont systemFontSize]], NSForegroundColorAttributeName: [NSColor labelColor]}];
         

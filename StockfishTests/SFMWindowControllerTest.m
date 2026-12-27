@@ -2,6 +2,8 @@
 #import <XCTest/XCTest.h>
 #import <objc/runtime.h>
 #import "SFMWindowController.h"
+#import "SFMArrowMove.h"
+#import "SFMUCILine.h"
 #import "SFMPreferencesWindowController.h"
 #import "SFMPreferenceCellView.h"
 
@@ -15,6 +17,7 @@ static const NSUInteger SFMGameResultSubviewIndex = 2;
 @property (readonly) NSTextView *notationView;
 @property (readonly) SFMChessGame *currentGame;
 @property (readonly) SFMUCIEngine *engine;
+- (NSArray<SFMArrowMove *> *)arrowsForRankedLines:(NSArray<SFMUCILine *> *)lines;
 - (void)lastMove:(id)sender;
 - (BOOL)validateMenuItem:(NSMenuItem *)menuItem;
 @end
@@ -32,6 +35,71 @@ static const NSUInteger SFMGameResultSubviewIndex = 2;
 @end
 
 @implementation SFMWindowControllerTest
+
+- (NSArray<SFMArrowMove *> *)arrowsForAnalysis:(NSArray<NSString *> *)info
+{
+    SFMPosition *position = [[SFMPosition alloc] initWithFen:@"r1b1k2r/pp2q2p/5pnb/1Q1R4/8/1B2B3/PPP2PPP/2K4R b kq - 0 17"];
+    NSMutableArray *lines = [NSMutableArray array];
+    for (NSString *entry in info) {
+        NSArray *tokens = [entry componentsSeparatedByString:@" "];
+        [lines addObject:[[SFMUCILine alloc] initWithTokens:tokens position:position]];
+    }
+    SFMWindowController *controller = [[SFMWindowController alloc] initWithWindow:nil];
+    return [controller arrowsForRankedLines:lines];
+}
+
+- (void)testBestMoveHasThickestArrowWhenOtherLinesLoseByMate
+{
+    // Arrange
+    NSArray *info = @[@"depth 29 multipv 1 score cp -266 pv c8d7",
+                      @"depth 29 multipv 2 score cp -772 pv e7d7",
+                      @"depth 29 multipv 3 score mate -14 pv e8f7",
+                      @"depth 29 multipv 4 score mate -10 pv e8f8"];
+
+    // Act
+    NSArray<SFMArrowMove *> *arrows = [self arrowsForAnalysis:info];
+
+    // Assert
+    XCTAssertEqual(arrows.count, info.count);
+    XCTAssertEqualObjects(arrows[0].move, [[SFMMove alloc] initWithFrom:SQ_C8 to:SQ_D7]);
+    XCTAssertEqualObjects(arrows[1].move, [[SFMMove alloc] initWithFrom:SQ_E7 to:SQ_D7]);
+    XCTAssertEqual(arrows[0].weight, 1.0);
+    XCTAssertGreaterThan(arrows[0].weight, arrows[1].weight);
+    XCTAssertGreaterThan(arrows[1].weight, arrows[2].weight);
+    XCTAssertGreaterThan(arrows[2].weight, arrows[3].weight);
+}
+
+- (void)testCentipawnArrowWidthsPreserveRelativeScoreGaps
+{
+    // Arrange
+    NSArray *info = @[@"depth 29 multipv 1 score cp -100 pv c8d7",
+                      @"depth 29 multipv 2 score cp -200 pv e7d7",
+                      @"depth 29 multipv 3 score cp -500 pv e8f7"];
+
+    // Act
+    NSArray<SFMArrowMove *> *arrows = [self arrowsForAnalysis:info];
+
+    // Assert
+    XCTAssertEqual(arrows[0].weight, 1.0);
+    XCTAssertEqual(arrows[1].weight, 0.8125);
+    XCTAssertEqual(arrows[2].weight, 0.25);
+}
+
+- (void)testOlderScoreCannotOutweighFirstVariationDuringDepthChange
+{
+    // Arrange
+    NSArray *info = @[@"depth 29 multipv 1 score cp -266 pv c8d7",
+                      @"depth 28 multipv 2 score cp -100 pv e7d7",
+                      @"depth 28 multipv 3 score cp -500 pv e8f7"];
+
+    // Act
+    NSArray<SFMArrowMove *> *arrows = [self arrowsForAnalysis:info];
+
+    // Assert
+    XCTAssertEqualObjects(arrows[0].move, [[SFMMove alloc] initWithFrom:SQ_C8 to:SQ_D7]);
+    XCTAssertGreaterThan(arrows[0].weight, arrows[1].weight);
+    XCTAssertGreaterThan(arrows[1].weight, arrows[2].weight);
+}
 
 - (void)testPreferencesRemainAvailableDuringActiveAnalysis
 {
